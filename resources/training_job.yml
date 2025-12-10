@@ -1,0 +1,112 @@
+# Model Training Job
+# Trains PointGroup model with MLflow tracking and Unity Catalog registration
+
+resources:
+  jobs:
+    train_model:
+      name: "[${bundle.target}] Train PointGroup Model"
+      description: "Train panoptic segmentation model with MLflow tracking"
+
+      tasks:
+        - task_key: train_pointgroup
+          description: "Train PointGroup model with 3 heads"
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/02_Training.py
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog}
+              model_name: ${var.model_name}
+              checkpoint_path: ${var.checkpoint_volume}
+              data_path: ${var.data_volume}
+              epochs: "200"
+              batch_size: "4"
+              learning_rate: "0.001"
+
+          new_cluster:
+            num_workers: 0  # Single-node GPU cluster for training
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+              spark.databricks.delta.preview.enabled: "true"
+
+            custom_tags:
+              ResourceClass: SingleNode
+              Project: LiDAR-D-Panoptic-Segmentation
+              Environment: ${bundle.target}
+              WorkloadType: Training
+
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+
+            # GPU-optimized settings
+            driver_node_type_id: ${var.cluster_node_type}
+            enable_elastic_disk: true
+
+            azure_attributes:
+              availability: ON_DEMAND_AZURE  # Use on-demand for training reliability
+              first_on_demand: 1
+
+          libraries:
+            - pypi:
+                package: mlflow==2.8.1
+            - pypi:
+                package: hydra-core==1.3.2
+
+          timeout_seconds: 28800  # 8 hours
+          max_retries: 2
+          retry_on_timeout: false
+          min_retry_interval_millis: 60000
+
+        - task_key: validate_model
+          description: "Validate trained model and log metrics"
+          depends_on:
+            - task_key: train_pointgroup
+
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/03_Inference.py
+            source: WORKSPACE
+            base_parameters:
+              model_name: ${var.model_name}
+              model_version: "latest"
+              input_path: ${var.data_volume}/validation
+              output_path: ${var.results_volume}/validation
+              extract_polygons: "true"
+
+          job_cluster_key: inference_cluster
+
+      job_clusters:
+        - job_cluster_key: inference_cluster
+          new_cluster:
+            num_workers: 0
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+
+      schedule:
+        quartz_cron_expression: "0 0 3 * * SAT"  # Weekly on Saturday at 3 AM
+        timezone_id: "UTC"
+        pause_status: PAUSED
+
+      email_notifications:
+        on_start:
+          - ${workspace.current_user.userName}
+        on_success:
+          - ${workspace.current_user.userName}
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 1
+
+      tags:
+        environment: ${bundle.target}
+        project: lidar-d-panoptic-segmentation
+        job_type: training

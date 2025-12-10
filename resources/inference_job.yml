@@ -1,0 +1,123 @@
+# Batch Inference Job with Polygon Extraction
+# Processes point cloud files with Spark and extracts tree polygons
+
+resources:
+  jobs:
+    batch_inference:
+      name: "[${bundle.target}] Batch Inference with Polygons"
+      description: "Batch process point clouds with polygon extraction using Spark"
+
+      tasks:
+        - task_key: batch_inference_spark
+          description: "Process all point clouds in volume with Spark"
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/03_Inference.py
+            source: WORKSPACE
+            base_parameters:
+              # Model configuration
+              model_name: ${var.model_name}
+              model_version: "latest"
+
+              # Input/Output paths
+              input_volume_path: ${var.data_volume}
+              output_volume_path: ${var.results_volume}
+              output_table: ${var.catalog}.datasets.inference_results
+              file_pattern: "*.las"
+
+              # Processing mode
+              processing_mode: "batch"
+
+              # Polygon extraction
+              extract_polygons: "true"
+              polygon_method: "alpha_shape"
+              polygon_crs: "EPSG:32633"
+              polygon_output_format: "geojson"
+
+          new_cluster:
+            num_workers: 2  # Multi-node for Spark processing
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+
+            spark_conf:
+              spark.databricks.delta.optimizeWrite.enabled: "true"
+              spark.databricks.delta.autoCompact.enabled: "true"
+              spark.sql.adaptive.enabled: "true"
+              spark.sql.adaptive.coalescePartitions.enabled: "true"
+
+            custom_tags:
+              ResourceClass: Standard
+              Project: LiDAR-D-Panoptic-Segmentation
+              Environment: ${bundle.target}
+              WorkloadType: Inference
+
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+
+            autoscale:
+              min_workers: 2
+              max_workers: 8
+
+            azure_attributes:
+              availability: SPOT_WITH_FALLBACK_AZURE
+              first_on_demand: 1
+              spot_bid_max_price: -1
+
+          timeout_seconds: 14400  # 4 hours
+          max_retries: 2
+          retry_on_timeout: true
+
+        - task_key: compute_statistics
+          description: "Compute summary statistics from inference results"
+          depends_on:
+            - task_key: batch_inference_spark
+
+          sql_task:
+            query:
+              query: |
+                -- Compute aggregate statistics
+                CREATE OR REPLACE TABLE ${var.catalog}.datasets.inference_summary AS
+                SELECT
+                  COUNT(*) as total_files,
+                  SUM(num_instances) as total_trees,
+                  SUM(num_polygons) as total_polygons,
+                  SUM(total_area) as total_crown_area_m2,
+                  AVG(total_area / NULLIF(num_polygons, 0)) as avg_crown_area_m2,
+                  MIN(total_area / NULLIF(num_polygons, 0)) as min_crown_area_m2,
+                  MAX(total_area / NULLIF(num_polygons, 0)) as max_crown_area_m2,
+                  CURRENT_TIMESTAMP() as computed_at
+                FROM ${var.catalog}.datasets.inference_results
+                WHERE status = 'success'
+                  AND num_polygons > 0;
+
+                -- Show summary
+                SELECT * FROM ${var.catalog}.datasets.inference_summary;
+
+          sql_task_warehouse_id: ${var.sql_warehouse_id}
+
+      schedule:
+        quartz_cron_expression: "0 0 1 * * ?"  # Daily at 1 AM
+        timezone_id: "UTC"
+        pause_status: PAUSED
+
+      email_notifications:
+        on_success:
+          - ${workspace.current_user.userName}
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 1
+
+      tags:
+        environment: ${bundle.target}
+        project: lidar-d-panoptic-segmentation
+        job_type: inference
+
+      # Job-level parameters for easy overrides
+      parameters:
+        - name: file_pattern
+          default: "*.las"
+        - name: polygon_method
+          default: "alpha_shape"
+        - name: polygon_crs
+          default: "EPSG:32633"

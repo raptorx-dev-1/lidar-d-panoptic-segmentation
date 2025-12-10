@@ -1,0 +1,112 @@
+# Databricks Asset Bundle Configuration
+# LiDAR-D Panoptic Segmentation for Azure Databricks
+#
+# Deploy with: databricks bundle deploy --target dev
+# Run job: databricks bundle run <job_name> --target dev
+
+bundle:
+  name: lidar_d_panoptic_segmentation
+
+variables:
+  # Unity Catalog configuration
+  catalog:
+    description: Unity Catalog name
+    default: panoptic_segmentation
+
+  # Workspace paths
+  workspace_path:
+    description: Workspace deployment path
+    default: /Workspace/lidar_d_panoptic_segmentation
+
+  # Cluster configuration
+  cluster_node_type:
+    description: GPU node type for clusters
+    default: Standard_NC24ads_A100_v4
+
+  cluster_runtime:
+    description: Databricks Runtime version
+    default: 13.3.x-gpu-ml-scala2.12
+
+  # Model configuration
+  model_name:
+    description: Registered model name
+    default: ${var.catalog}.models.PointGroup-PAPER
+
+  # Storage paths
+  checkpoint_volume:
+    description: Volume path for model checkpoints
+    default: /Volumes/${var.catalog}/models/checkpoints
+
+  data_volume:
+    description: Volume path for point cloud data
+    default: /Volumes/${var.catalog}/datasets/point_clouds
+
+  results_volume:
+    description: Volume path for inference results
+    default: /Volumes/${var.catalog}/datasets/results
+
+include:
+  - resources/*.yml
+
+targets:
+  # Development environment
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://adb-{{workspace-id}}.{{region}}.azuredatabricks.net
+    variables:
+      catalog: panoptic_segmentation_dev
+      workspace_path: /Workspace/Users/${workspace.current_user.userName}/lidar_d_panoptic_segmentation
+
+  # Staging environment
+  staging:
+    mode: production
+    workspace:
+      host: https://adb-{{workspace-id}}.{{region}}.azuredatabricks.net
+      root_path: ~/.bundle/${bundle.name}/staging
+    variables:
+      catalog: panoptic_segmentation_staging
+      workspace_path: /Workspace/lidar_d_panoptic_segmentation_staging
+    run_as:
+      service_principal_name: ${var.staging_sp_application_id}
+
+  # Production environment
+  prod:
+    mode: production
+    workspace:
+      host: https://adb-{{workspace-id}}.{{region}}.azuredatabricks.net
+      root_path: ~/.bundle/${bundle.name}/prod
+    variables:
+      catalog: panoptic_segmentation
+      workspace_path: /Workspace/lidar_d_panoptic_segmentation
+    run_as:
+      service_principal_name: ${var.prod_sp_application_id}
+
+# Workspace file deployment
+workspace:
+  file_path: ${var.workspace_path}
+
+# Artifact configuration
+artifacts:
+  default:
+    type: whl
+    build: poetry build
+    path: .
+
+# Sync configuration
+sync:
+  exclude:
+    - .git
+    - .gitignore
+    - __pycache__
+    - "*.pyc"
+    - .pytest_cache
+    - .venv
+    - venv
+    - legacy
+    - databricks_refactor
+    - "*.egg-info"
+    - dist
+    - build
+    - .databricks

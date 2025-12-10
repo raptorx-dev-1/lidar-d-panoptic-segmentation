@@ -1,0 +1,56 @@
+# Setup and Environment Configuration Job
+# Initializes Unity Catalog, creates volumes, and verifies dependencies
+
+resources:
+  jobs:
+    setup_environment:
+      name: "[${bundle.target}] Setup Environment"
+      description: "Initialize Unity Catalog structure and verify GPU environment"
+
+      tasks:
+        - task_key: setup_unity_catalog
+          description: "Create Unity Catalog, schemas, and volumes"
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/01_Setup_Environment.py
+            source: WORKSPACE
+
+          new_cluster:
+            num_workers: 0  # Single-node cluster
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+            custom_tags:
+              ResourceClass: SingleNode
+              Project: LiDAR-D-Panoptic-Segmentation
+              Environment: ${bundle.target}
+
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+
+            azure_attributes:
+              availability: SPOT_WITH_FALLBACK_AZURE
+              first_on_demand: 1
+              spot_bid_max_price: -1
+
+          timeout_seconds: 3600
+          max_retries: 1
+          retry_on_timeout: false
+
+      schedule:
+        quartz_cron_expression: "0 0 2 * * ?"  # Daily at 2 AM
+        timezone_id: "UTC"
+        pause_status: PAUSED
+
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 1
+
+      tags:
+        environment: ${bundle.target}
+        project: lidar-d-panoptic-segmentation
+        job_type: setup

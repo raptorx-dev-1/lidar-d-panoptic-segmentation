@@ -1,0 +1,82 @@
+# Cluster Policy for LiDAR-D Panoptic Segmentation
+# Enforces GPU cluster configuration standards
+
+resources:
+  cluster_policies:
+    lidar_segmentation_gpu_policy:
+      name: "[${bundle.target}] LiDAR Segmentation GPU Policy"
+      description: "Policy for GPU clusters used in LiDAR tree segmentation workloads"
+
+      definition:
+        # Enforce GPU runtime
+        "spark_version":
+          type: "regex"
+          pattern: ".*-gpu-ml.*"
+          hidden: false
+
+        # Restrict to GPU node types
+        "node_type_id":
+          type: "allowlist"
+          values:
+            - "Standard_NC24ads_A100_v4"  # A100 80GB
+            - "Standard_NC48ads_A100_v4"  # 2x A100 80GB
+            - "Standard_NC96ads_A100_v4"  # 4x A100 80GB
+            - "Standard_NC24s_v3"         # V100 32GB
+            - "Standard_NC12s_v3"         # V100 16GB
+            - "Standard_NC6s_v3"          # V100 16GB
+          hidden: false
+
+        # Enforce init script
+        "init_scripts":
+          type: "fixed"
+          value:
+            - workspace:
+                destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+          hidden: false
+
+        # Required Spark configurations
+        "spark_conf.spark.databricks.delta.preview.enabled":
+          type: "fixed"
+          value: "true"
+          hidden: true
+
+        # Required tags
+        "custom_tags.Project":
+          type: "fixed"
+          value: "LiDAR-D-Panoptic-Segmentation"
+          hidden: true
+
+        "custom_tags.Environment":
+          type: "fixed"
+          value: ${bundle.target}
+          hidden: true
+
+        # Cost controls
+        "azure_attributes.availability":
+          type: "allowlist"
+          values:
+            - "SPOT_WITH_FALLBACK_AZURE"
+            - "ON_DEMAND_AZURE"
+          default_value: "SPOT_WITH_FALLBACK_AZURE"
+          hidden: false
+
+        "azure_attributes.spot_bid_max_price":
+          type: "fixed"
+          value: -1  # Use on-demand price as max
+          hidden: true
+
+        # Auto-termination
+        "autotermination_minutes":
+          type: "range"
+          minValue: 10
+          maxValue: 120
+          defaultValue: 30
+          hidden: false
+
+        # Elastic disk
+        "enable_elastic_disk":
+          type: "fixed"
+          value: true
+          hidden: true
+
+      max_clusters_per_user: 3

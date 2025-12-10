@@ -1,0 +1,186 @@
+# End-to-End Pipeline
+# Complete workflow from setup through training to inference
+
+resources:
+  jobs:
+    end_to_end_pipeline:
+      name: "[${bundle.target}] End-to-End Pipeline"
+      description: "Complete pipeline: Setup → Training → Validation → Inference"
+
+      tasks:
+        # Stage 1: Environment Setup
+        - task_key: setup_environment
+          description: "Initialize Unity Catalog and environment"
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/01_Setup_Environment.py
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog}
+
+          job_cluster_key: setup_cluster
+
+        # Stage 2: Model Training
+        - task_key: train_model
+          description: "Train PointGroup model"
+          depends_on:
+            - task_key: setup_environment
+              outcome: "success"
+
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/02_Training.py
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog}
+              model_name: ${var.model_name}
+              epochs: "200"
+              batch_size: "4"
+
+          job_cluster_key: training_cluster
+
+        # Stage 3: Model Validation
+        - task_key: validate_model
+          description: "Validate model on test set"
+          depends_on:
+            - task_key: train_model
+              outcome: "success"
+
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/03_Inference.py
+            source: WORKSPACE
+            base_parameters:
+              model_name: ${var.model_name}
+              model_version: "latest"
+              processing_mode: "single"
+              input_path: ${var.data_volume}/validation/test.las
+              output_path: ${var.results_volume}/validation/test_predicted.las
+              extract_polygons: "true"
+
+          job_cluster_key: inference_cluster
+
+        # Stage 4: Batch Inference
+        - task_key: batch_inference
+          description: "Run batch inference on all data"
+          depends_on:
+            - task_key: validate_model
+              outcome: "success"
+
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/03_Inference.py
+            source: WORKSPACE
+            base_parameters:
+              model_name: ${var.model_name}
+              model_version: "latest"
+              processing_mode: "batch"
+              input_volume_path: ${var.data_volume}/production
+              output_volume_path: ${var.results_volume}/production
+              output_table: ${var.catalog}.datasets.inference_results
+              extract_polygons: "true"
+              polygon_method: "alpha_shape"
+              polygon_crs: "EPSG:32633"
+
+          job_cluster_key: inference_cluster
+
+        # Stage 5: Quality Metrics
+        - task_key: compute_metrics
+          description: "Compute quality metrics and statistics"
+          depends_on:
+            - task_key: batch_inference
+              outcome: "success"
+
+          sql_task:
+            query:
+              query: |
+                -- Pipeline execution summary
+                CREATE OR REPLACE TABLE ${var.catalog}.datasets.pipeline_metrics AS
+                SELECT
+                  '${bundle.target}' as environment,
+                  '{{job.run_id}}' as run_id,
+                  CURRENT_TIMESTAMP() as execution_time,
+                  COUNT(*) as files_processed,
+                  SUM(num_instances) as total_instances,
+                  SUM(num_polygons) as total_polygons,
+                  SUM(total_area) as total_area_m2,
+                  AVG(num_instances) as avg_instances_per_file,
+                  AVG(total_area / NULLIF(num_polygons, 0)) as avg_crown_area_m2,
+                  SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as successful_files,
+                  SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) as failed_files
+                FROM ${var.catalog}.datasets.inference_results
+                WHERE polygon_file IS NOT NULL;
+
+                SELECT * FROM ${var.catalog}.datasets.pipeline_metrics;
+
+          sql_task_warehouse_id: ${var.sql_warehouse_id}
+
+      # Cluster definitions
+      job_clusters:
+        - job_cluster_key: setup_cluster
+          new_cluster:
+            num_workers: 0
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+            custom_tags:
+              Project: LiDAR-D-Panoptic-Segmentation
+              Stage: setup
+
+        - job_cluster_key: training_cluster
+          new_cluster:
+            num_workers: 0
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+            custom_tags:
+              Project: LiDAR-D-Panoptic-Segmentation
+              Stage: training
+            azure_attributes:
+              availability: ON_DEMAND_AZURE
+
+        - job_cluster_key: inference_cluster
+          new_cluster:
+            num_workers: 2
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+            autoscale:
+              min_workers: 2
+              max_workers: 8
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+            custom_tags:
+              Project: LiDAR-D-Panoptic-Segmentation
+              Stage: inference
+            azure_attributes:
+              availability: SPOT_WITH_FALLBACK_AZURE
+
+      schedule:
+        quartz_cron_expression: "0 0 0 * * SUN"  # Weekly on Sunday
+        timezone_id: "UTC"
+        pause_status: PAUSED
+
+      email_notifications:
+        on_start:
+          - ${workspace.current_user.userName}
+        on_success:
+          - ${workspace.current_user.userName}
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      timeout_seconds: 43200  # 12 hours total
+
+      max_concurrent_runs: 1
+
+      tags:
+        environment: ${bundle.target}
+        project: lidar-d-panoptic-segmentation
+        job_type: pipeline
+        pipeline: end-to-end

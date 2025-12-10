@@ -1,0 +1,84 @@
+# Single File Inference Job
+# Process individual point cloud files on-demand
+
+resources:
+  jobs:
+    single_file_inference:
+      name: "[${bundle.target}] Single File Inference"
+      description: "Process single point cloud file with polygon extraction"
+
+      tasks:
+        - task_key: process_single_file
+          description: "Run inference on single file"
+          notebook_task:
+            notebook_path: ${workspace.file_path}/notebooks/03_Inference.py
+            source: WORKSPACE
+            base_parameters:
+              # Model configuration
+              model_name: ${var.model_name}
+              model_version: "latest"
+
+              # Processing mode
+              processing_mode: "single"
+
+              # Polygon extraction
+              extract_polygons: "true"
+              polygon_method: "alpha_shape"
+              polygon_crs: "EPSG:32633"
+              polygon_output_format: "geojson"
+
+              # Paths - override via job parameters
+              input_path: ""
+              output_path: ""
+
+          new_cluster:
+            num_workers: 0  # Single-node for single file
+            node_type_id: ${var.cluster_node_type}
+            spark_version: ${var.cluster_runtime}
+
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*, 4]
+
+            custom_tags:
+              ResourceClass: SingleNode
+              Project: LiDAR-D-Panoptic-Segmentation
+              Environment: ${bundle.target}
+              WorkloadType: Inference
+
+            init_scripts:
+              - workspace:
+                  destination: ${workspace.file_path}/deployment/scripts/init_panoptic_segmentation.sh
+
+            azure_attributes:
+              availability: SPOT_WITH_FALLBACK_AZURE
+              first_on_demand: 1
+              spot_bid_max_price: -1
+
+          timeout_seconds: 1800  # 30 minutes
+          max_retries: 1
+
+      # Job-level parameters for runtime configuration
+      parameters:
+        - name: input_path
+          default: ${var.data_volume}/sample.las
+        - name: output_path
+          default: ${var.results_volume}/sample_predicted.las
+        - name: polygon_method
+          default: "alpha_shape"
+        - name: polygon_crs
+          default: "EPSG:32633"
+        - name: polygon_output_format
+          default: "geojson"
+
+      email_notifications:
+        on_failure:
+          - ${workspace.current_user.userName}
+
+      max_concurrent_runs: 3  # Allow parallel processing
+
+      tags:
+        environment: ${bundle.target}
+        project: lidar-d-panoptic-segmentation
+        job_type: inference
+        mode: single-file
